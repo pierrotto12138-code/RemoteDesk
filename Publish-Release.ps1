@@ -11,6 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$Notes = "",
+    [string]$MinSupported = "",
     [ValidateSet("dev", "beta", "stable")][string]$Channel = "dev",
     [string]$Owner = "pierrotto12138-code",
     [string]$Repo = "RemoteDesk",
@@ -193,6 +194,7 @@ $manifest = [ordered]@{
     manifestUrl   = $manifestLatest
     deltas        = @()
 }
+if (-not [string]::IsNullOrWhiteSpace($MinSupported)) { $manifest.minSupported = $MinSupported }
 if ($deltaEntry) { $manifest.deltas = @($deltaEntry) }
 $manifestPath = Join-Path $releaseDir "update.json"
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding UTF8

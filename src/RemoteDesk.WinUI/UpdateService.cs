@@ -13,10 +13,11 @@ namespace RemoteDesk.WinUI;
 
 internal sealed record UpdateDelta(string From, string Url, string Sha256, long Size = 0);
 
-internal sealed record UpdateManifest(string Version, string Installer, string Sha256, string Notes, UpdateDelta[]? Deltas = null);
+internal sealed record UpdateManifest(string Version, string Installer, string Sha256, string Notes,
+    UpdateDelta[]? Deltas = null, string? Channel = null, string? MinSupported = null);
 
 /// <summary>检查结果：有新版时，若存在与当前版本匹配的差量包就优先用它。</summary>
-internal sealed record UpdateCheck(UpdateManifest Manifest, bool IsNewer, UpdateDelta? Delta)
+internal sealed record UpdateCheck(UpdateManifest Manifest, bool IsNewer, UpdateDelta? Delta, bool Required = false)
 {
     public bool HasDelta => Delta != null;
 }
@@ -30,7 +31,7 @@ internal static class UpdateService
     public static string CurrentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
 
-    public static async Task<UpdateCheck> CheckAsync(string source, CancellationToken cancellationToken = default)
+    public static async Task<UpdateCheck> CheckAsync(string source, string? channel = null, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(source))
             throw new InvalidOperationException("update_source_empty");
@@ -68,12 +69,19 @@ internal static class UpdateService
                 .ToArray(),
         };
 
-        bool newer = Compare(manifest.Version, CurrentVersion) > 0;
+        // 渠道不匹配就当没有更新（dev 与 stable 互不串台）
+        string wanted = string.IsNullOrWhiteSpace(channel) ? "dev" : channel.Trim().ToLowerInvariant();
+        bool channelOk = string.IsNullOrWhiteSpace(manifest.Channel) ||
+                         string.Equals(manifest.Channel.Trim(), wanted, StringComparison.OrdinalIgnoreCase);
+
+        bool newer = channelOk && Compare(manifest.Version, CurrentVersion) > 0;
         UpdateDelta? delta = newer
             ? manifest.Deltas?.FirstOrDefault(d => SameVersion(d.From, CurrentVersion))
             : null;
+        bool required = newer && !string.IsNullOrWhiteSpace(manifest.MinSupported) &&
+                        Compare(CurrentVersion, manifest.MinSupported!) < 0;
 
-        return new UpdateCheck(manifest, newer, delta);
+        return new UpdateCheck(manifest, newer, delta, required);
     }
 
     /// <summary>下载到临时文件并校验 SHA256；支持断点续传与进度回调。</summary>

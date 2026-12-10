@@ -28,6 +28,8 @@ namespace RemoteDesk.WinUI
         private readonly DispatcherQueueTimer _timer;
         private readonly DispatcherQueueTimer _updateTimer;
         private bool _updateBusy;
+        private string? _pendingUpdatePath;
+        private string? _pendingUpdateVersion;
         private readonly WinForms.NotifyIcon _tray;
         private readonly List<QuickLaunchItem> _quickLaunch;
 
@@ -127,6 +129,16 @@ namespace RemoteDesk.WinUI
 
             RefreshState();
             PageScroll.ChangeView(null, 0, null, true);
+            UpdateChannelBox.ItemsSource = new[] { "dev", "stable" };
+            UpdateChannelBox.SelectedItem = SettingsStore.UpdateChannel;
+            string pendingPath = SettingsStore.PendingUpdatePath;
+            if (!string.IsNullOrWhiteSpace(pendingPath) && File.Exists(pendingPath))
+            {
+                _pendingUpdatePath = pendingPath;
+                _pendingUpdateVersion = SettingsStore.PendingUpdateVersion;
+            }
+            RefreshUpdateUi();
+
             _ = LoadCrossDeskSettingsAsync();
         }
 
@@ -876,6 +888,13 @@ namespace RemoteDesk.WinUI
 
         private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
         {
+            // 已经下载好就直接装，不再重复检查
+            if (_pendingUpdatePath != null && File.Exists(_pendingUpdatePath))
+            {
+                InstallPending();
+                return;
+            }
+
             string source = (UpdateSourceBox.Text ?? "").Trim();
             if (source.Length == 0) source = UpdateService.DefaultSource;   // 默认走 GitHub Releases
             SettingsStore.UpdateManifestUrl = source;
@@ -886,7 +905,7 @@ namespace RemoteDesk.WinUI
             _updateBusy = true;
             try
             {
-                UpdateCheck check = await UpdateService.CheckAsync(source);
+                UpdateCheck check = await UpdateService.CheckAsync(source, SettingsStore.UpdateChannel);
                 if (!check.IsNewer)
                 {
                     UpdateNote.Text = "已是最新版本 " + UpdateService.CurrentVersion + "。";
@@ -977,26 +996,112 @@ namespace RemoteDesk.WinUI
             UpdateProgress.Value = 0;
         }
 
-        /// <summary>启动后 / 每 6 小时静默检查一次；不弹窗，只在设置页留一行提示。</summary>
+        private void UpdateChannel_Changed(object sender, SelectionChangedEventArgs e)
+        {
+            if (UpdateChannelBox.SelectedItem is string channel)
+            {
+                SettingsStore.UpdateChannel = channel;
+                UpdateNote.Text = "渠道已切换为 " + channel + "，点「检查更新」重新检查。";
+            }
+        }
+
+        /// <summary>有待安装的更新包时，按钮变成「立即更新」。</summary>
+        private void RefreshUpdateUi()
+        {
+            if (_pendingUpdatePath != null && File.Exists(_pendingUpdatePath))
+            {
+                CheckUpdateButton.Content = "立即更新";
+                UpdateNote.Text = (_pendingUpdateVersion ?? "新版本") + " 已下载完成，点「立即更新」完成安装。";
+            }
+            else
+            {
+                CheckUpdateButton.Content = "检查更新";
+            }
+        }
+
+        private void ClearPending()
+        {
+            _pendingUpdatePath = null;
+            _pendingUpdateVersion = null;
+            SettingsStore.PendingUpdatePath = "";
+            SettingsStore.PendingUpdateVersion = "";
+        }
+
+        /// <summary>应用已经下载好的更新包：zip 走更新器，exe 走安装包。</summary>
+        private void InstallPending()
+        {
+            string path = _pendingUpdatePath!;
+            if (!File.Exists(path))
+            {
+                ClearPending();
+                RefreshUpdateUi();
+                UpdateNote.Text = "更新包已不存在，请重新检查更新。";
+                return;
+            }
+            try
+            {
+                if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    Process.Start(new ProcessStartInfo(UpdateService.MaintenanceExe, "--apply-delta \"" + path + "\"")
+                    {
+                        UseShellExecute = true,
+                        Verb = "runas"
+                    });
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                }
+                ClearPending();
+                UpdateNote.Text = "正在应用更新…";
+                _ = Task.Delay(400).ContinueWith(_ => DispatcherQueue.TryEnqueue(ExitApplication));
+            }
+            catch (Exception error)
+            {
+                Log.Exception(error, "应用更新");
+                UpdateNote.Text = "启动更新失败：" + error.Message;
+            }
+        }
+
+        /// <summary>启动后 / 每 6 小时静默检查一次；有新版就后台下载好，等用户点「立即更新」。</summary>
         private async Task AutoCheckUpdateAsync()
         {
             await Task.Delay(TimeSpan.FromSeconds(30));
             if (_exiting || _updateBusy) return;
+            if (_pendingUpdatePath != null && File.Exists(_pendingUpdatePath)) { RefreshUpdateUi(); return; }
+            Log.Info("自动更新检查开始：channel=" + SettingsStore.UpdateChannel + " source=" + (string.IsNullOrWhiteSpace(SettingsStore.UpdateManifestUrl) ? UpdateService.DefaultSource : SettingsStore.UpdateManifestUrl));
+
             string source = string.IsNullOrWhiteSpace(SettingsStore.UpdateManifestUrl)
                 ? UpdateService.DefaultSource
                 : SettingsStore.UpdateManifestUrl;
             try
             {
-                UpdateCheck check = await UpdateService.CheckAsync(source);
-                if (_exiting) return;
-                if (check.IsNewer)
-                    UpdateNote.Text = "发现新版本 " + check.Manifest.Version +
-                        (check.Delta != null ? "（增量，约 " + Math.Max(1, check.Delta.Size / 1024 / 1024) + " MB）" : "（完整包）") +
-                        "，点「检查更新」升级。";
+                UpdateCheck check = await UpdateService.CheckAsync(source, SettingsStore.UpdateChannel);
+                Log.Info("自动更新检查结果：newer=" + check.IsNewer + " version=" + check.Manifest.Version + " delta=" + (check.Delta != null) + " required=" + check.Required);
+                if (_exiting || !check.IsNewer) return;
+
+                _updateBusy = true;
+                UpdateNote.Text = (check.Required ? "当前版本过低，正在后台下载 " : "正在后台下载 ") + check.Manifest.Version + "…";
+                string path = check.Delta != null
+                    ? await UpdateService.DownloadAsync(check.Delta.Url, check.Delta.Sha256, BeginProgress())
+                    : await UpdateService.DownloadAsync(check.Manifest.Installer, check.Manifest.Sha256, BeginProgress());
+                EndProgress();
+
+                _pendingUpdatePath = path;
+                _pendingUpdateVersion = check.Manifest.Version;
+                SettingsStore.PendingUpdatePath = path;
+                SettingsStore.PendingUpdateVersion = check.Manifest.Version;
+                RefreshUpdateUi();
+                Log.Info("后台下载完成：" + check.Manifest.Version + " -> " + path);
             }
-            catch (Exception)
+            catch (Exception error)
             {
-                // 自动检查失败不打扰用户
+                EndProgress();
+                Log.Exception(error, "自动检查更新");
+            }
+            finally
+            {
+                _updateBusy = false;
             }
         }
 

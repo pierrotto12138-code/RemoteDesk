@@ -62,6 +62,30 @@ namespace RemoteDesk
             get { return ReadString("UpdateManifestUrl") ?? ""; }
             set { WriteString("UpdateManifestUrl", (value ?? "").Trim()); }
         }
+
+        /// <summary>更新渠道：dev / stable，只接受同名渠道的清单。</summary>
+        public static string UpdateChannel
+        {
+            get
+            {
+                string value = ReadString("UpdateChannel");
+                return string.IsNullOrWhiteSpace(value) ? "dev" : value.Trim().ToLowerInvariant();
+            }
+            set { WriteString("UpdateChannel", string.IsNullOrWhiteSpace(value) ? "dev" : value.Trim().ToLowerInvariant()); }
+        }
+
+        /// <summary>已经下载好、等着安装的更新包（zip=差量，exe=全量）。</summary>
+        public static string PendingUpdatePath
+        {
+            get { return ReadString("PendingUpdatePath") ?? ""; }
+            set { WriteString("PendingUpdatePath", value ?? ""); }
+        }
+
+        public static string PendingUpdateVersion
+        {
+            get { return ReadString("PendingUpdateVersion") ?? ""; }
+            set { WriteString("PendingUpdateVersion", value ?? ""); }
+        }
         public static string DeviceName
         {
             get
