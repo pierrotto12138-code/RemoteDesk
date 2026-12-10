@@ -30,6 +30,7 @@ namespace RemoteDesk.WinUI
         private bool _updateBusy;
         private string? _pendingUpdatePath;
         private string? _pendingUpdateVersion;
+        private string? _pendingUpdateNotes;
         private readonly WinForms.NotifyIcon _tray;
         private readonly List<QuickLaunchItem> _quickLaunch;
 
@@ -104,9 +105,6 @@ namespace RemoteDesk.WinUI
                 Log.Exception(error, "读取启动设置");
             }
             _settingsLoaded = true;
-            UpdateSourceBox.Text = string.IsNullOrWhiteSpace(SettingsStore.UpdateManifestUrl)
-                ? UpdateService.DefaultSource
-                : SettingsStore.UpdateManifestUrl;
 
             _tray = CreateTray();
             Log.Info("WinUI tray created");
@@ -136,6 +134,7 @@ namespace RemoteDesk.WinUI
             {
                 _pendingUpdatePath = pendingPath;
                 _pendingUpdateVersion = SettingsStore.PendingUpdateVersion;
+                _pendingUpdateNotes = SettingsStore.PendingUpdateNotes;
             }
             RefreshUpdateUi();
 
@@ -592,10 +591,6 @@ namespace RemoteDesk.WinUI
             CopyText(_engine.Password);
         }
 
-        private void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
-        {
-            CopyText(_snapshot.ToDiagnosticText());
-        }
 
         private async Task LoadCrossDeskSettingsAsync()
         {
@@ -895,10 +890,10 @@ namespace RemoteDesk.WinUI
                 return;
             }
 
-            string source = (UpdateSourceBox.Text ?? "").Trim();
-            if (source.Length == 0) source = UpdateService.DefaultSource;   // 默认走 GitHub Releases
+            string source = string.IsNullOrWhiteSpace(SettingsStore.UpdateManifestUrl)
+                ? UpdateService.DefaultSource
+                : SettingsStore.UpdateManifestUrl;
             SettingsStore.UpdateManifestUrl = source;
-            UpdateSourceBox.Text = source;
 
             UpdateNote.Text = "正在检查更新…";
             if (_updateBusy) return;
@@ -1001,7 +996,7 @@ namespace RemoteDesk.WinUI
             if (UpdateChannelBox.SelectedItem is string channel)
             {
                 SettingsStore.UpdateChannel = channel;
-                UpdateNote.Text = "渠道已切换为 " + channel + "，点「检查更新」重新检查。";
+                UpdateNote.Text = string.Empty;
             }
         }
 
@@ -1011,11 +1006,12 @@ namespace RemoteDesk.WinUI
             if (_pendingUpdatePath != null && File.Exists(_pendingUpdatePath))
             {
                 CheckUpdateButton.Content = "立即更新";
-                UpdateNote.Text = (_pendingUpdateVersion ?? "新版本") + " 已下载完成，点「立即更新」完成安装。";
+                UpdateNote.Text = (_pendingUpdateVersion ?? "新版本") + " 已就绪";
             }
             else
             {
                 CheckUpdateButton.Content = "检查更新";
+                UpdateNote.Text = string.Empty;
             }
         }
 
@@ -1025,19 +1021,35 @@ namespace RemoteDesk.WinUI
             _pendingUpdateVersion = null;
             SettingsStore.PendingUpdatePath = "";
             SettingsStore.PendingUpdateVersion = "";
+            SettingsStore.PendingUpdateNotes = "";
+            _pendingUpdateNotes = null;
         }
 
-        /// <summary>应用已经下载好的更新包：zip 走更新器，exe 走安装包。</summary>
-        private void InstallPending()
+        /// <summary>应用已经下载好的更新包：zip 走更新器，exe 走安装包。有更新说明就先给看一眼。</summary>
+        private async void InstallPending()
         {
-            string path = _pendingUpdatePath!;
-            if (!File.Exists(path))
+            string path = _pendingUpdatePath;
+            if (path == null || !File.Exists(path))
             {
                 ClearPending();
                 RefreshUpdateUi();
-                UpdateNote.Text = "更新包已不存在，请重新检查更新。";
                 return;
             }
+
+            if (!string.IsNullOrWhiteSpace(_pendingUpdateNotes))
+            {
+                var dialog = new ContentDialog
+                {
+                    Title = "更新到 " + (_pendingUpdateVersion ?? "新版本"),
+                    Content = _pendingUpdateNotes,
+                    PrimaryButtonText = "更新",
+                    CloseButtonText = "稍后",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = Content.XamlRoot
+                };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            }
+
             try
             {
                 if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
@@ -1053,7 +1065,7 @@ namespace RemoteDesk.WinUI
                     Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
                 }
                 ClearPending();
-                UpdateNote.Text = "正在应用更新…";
+                UpdateNote.Text = "正在更新…";
                 _ = Task.Delay(400).ContinueWith(_ => DispatcherQueue.TryEnqueue(ExitApplication));
             }
             catch (Exception error)
@@ -1091,6 +1103,8 @@ namespace RemoteDesk.WinUI
                 _pendingUpdateVersion = check.Manifest.Version;
                 SettingsStore.PendingUpdatePath = path;
                 SettingsStore.PendingUpdateVersion = check.Manifest.Version;
+                _pendingUpdateNotes = check.Manifest.Notes ?? "";
+                SettingsStore.PendingUpdateNotes = check.Manifest.Notes ?? "";
                 RefreshUpdateUi();
                 Log.Info("后台下载完成：" + check.Manifest.Version + " -> " + path);
             }

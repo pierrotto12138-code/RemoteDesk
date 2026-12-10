@@ -19,6 +19,7 @@ param(
     [switch]$SkipBuild,
     [switch]$NoDelta,
     [switch]$DryRun,
+    [int]$KeepReleases = 5,
     [string]$AppSource = "",
     [string]$CrossDeskSource = "D:\0_APP\CrossDesk",
     [string]$VCRedist = "",
@@ -239,6 +240,17 @@ foreach ($asset in $assets) {
 }
 
 # ───────────────────────── 7. 收尾 ─────────────────────────
+# 淘汰旧版本，避免 GitHub 上攒一堆
+if (-not $Draft -and $KeepReleases -gt 0) {
+    $all = & gh release list --repo "$Owner/$Repo" --limit 100 --json tagName,createdAt |
+        ConvertFrom-Json | Sort-Object createdAt -Descending
+    $stale = @($all | Select-Object -Skip $KeepReleases)
+    foreach ($old in $stale) {
+        Write-Host "    - 淘汰旧版本 $($old.tagName)"
+        & gh release delete $old.tagName --repo "$Owner/$Repo" --yes --cleanup-tag 2>&1 | Out-Null
+    }
+}
+
 Step "7/7" "完成"
 $url = & gh release view $tag --repo "$Owner/$Repo" --json url --jq .url
 Write-Host ""

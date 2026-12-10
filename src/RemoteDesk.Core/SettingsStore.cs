@@ -86,6 +86,12 @@ namespace RemoteDesk
             get { return ReadString("PendingUpdateVersion") ?? ""; }
             set { WriteString("PendingUpdateVersion", value ?? ""); }
         }
+
+        public static string PendingUpdateNotes
+        {
+            get { return ReadString("PendingUpdateNotes") ?? ""; }
+            set { WriteString("PendingUpdateNotes", value ?? ""); }
+        }
         public static string DeviceName
         {
             get
