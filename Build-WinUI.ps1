@@ -1,5 +1,6 @@
 param(
-    [string]$OutputDirectory = ""
+    [string]$OutputDirectory = "",
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,7 +26,9 @@ if (-not (Test-Path -LiteralPath $assets)) {
     if ($LASTEXITCODE -ne 0) { throw "Restore failed with exit code $LASTEXITCODE." }
 }
 
-& $dotnet build $project -c Release -p:Platform=x64 --no-restore
+$buildArgs = @("build", $project, "-c", "Release", "-p:Platform=x64", "--no-restore")
+if (-not [string]::IsNullOrWhiteSpace($Version)) { $buildArgs += "-p:Version=$Version" }
+& $dotnet @buildArgs
 if ($LASTEXITCODE -ne 0) { throw "WinUI build failed with exit code $LASTEXITCODE." }
 
 $source = Join-Path $root "src\RemoteDesk.WinUI\bin\x64\Release\net9.0-windows10.0.26100.0\win-x64"

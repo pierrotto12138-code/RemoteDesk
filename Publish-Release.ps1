@@ -50,7 +50,7 @@ Write-Host "    目标：$Owner/$Repo @ $tag（$Channel）"
 # ───────────────────────── 1. 构建 ─────────────────────────
 Step "1/6" "构建"
 if (-not $SkipBuild) {
-    & (Join-Path $root "Build-WinUI.ps1") | Out-Null
+    & (Join-Path $root "Build-WinUI.ps1") -Version $Version | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "应用构建失败。" }
     & (Join-Path $root "Build-Engine.ps1") | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "引擎构建失败。" }
@@ -65,6 +65,14 @@ if (-not $SkipBuild) {
 $setup = Join-Path $releaseDir "RemoteDesk-Setup-$Version.exe"
 $uninstaller = Join-Path $releaseDir "RemoteDesk-Uninstall-$Version.exe"
 if (-not (Test-Path -LiteralPath $setup)) { throw "缺少安装包：$setup" }
+# 应用程序集版本必须与发布版本一致（应用内"当前版本"读的就是它）
+$checkDir = if ($AppSource) { $AppSource } else { Join-Path $root "artifacts\winui" }
+$appDll = Join-Path $checkDir "RemoteDesk.dll"
+if (Test-Path -LiteralPath $appDll) {
+    $appVersion = (Get-Item -LiteralPath $appDll).VersionInfo.FileVersion
+    Write-Host "    应用版本：$appVersion（目标 $Version）"
+    if (-not $appVersion.StartsWith($Version)) { throw "应用程序集版本 $appVersion 与目标版本 $Version 不一致，检查 Build-WinUI.ps1 -Version。" }
+}
 $setupMb = [math]::Round((Get-Item -LiteralPath $setup).Length / 1MB, 1)
 Write-Host "    安装包：$setupMb MB"
 
