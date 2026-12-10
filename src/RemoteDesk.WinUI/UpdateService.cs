@@ -15,6 +15,10 @@ internal sealed record UpdateCheck(UpdateManifest Manifest, bool IsNewer);
 
 internal static class UpdateService
 {
+    /// <summary>默认更新源：发布到 GitHub Releases 的 update.json（latest 永远指向最新一版）。</summary>
+    public const string DefaultSource =
+        "https://github.com/pierrotto12138-code/RemoteDesk/releases/latest/download/update.json";
+
     public static string CurrentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.3.0";
 

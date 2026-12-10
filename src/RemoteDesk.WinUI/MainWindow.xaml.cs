@@ -100,7 +100,9 @@ namespace RemoteDesk.WinUI
                 Log.Exception(error, "读取启动设置");
             }
             _settingsLoaded = true;
-            UpdateSourceBox.Text = SettingsStore.UpdateManifestUrl;
+            UpdateSourceBox.Text = string.IsNullOrWhiteSpace(SettingsStore.UpdateManifestUrl)
+                ? UpdateService.DefaultSource
+                : SettingsStore.UpdateManifestUrl;
 
             _tray = CreateTray();
             Log.Info("WinUI tray created");
@@ -866,12 +868,9 @@ namespace RemoteDesk.WinUI
         private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
         {
             string source = (UpdateSourceBox.Text ?? "").Trim();
+            if (source.Length == 0) source = UpdateService.DefaultSource;   // 默认走 GitHub Releases
             SettingsStore.UpdateManifestUrl = source;
-            if (source.Length == 0)
-            {
-                UpdateNote.Text = "请先填写更新清单地址或本地文件路径。";
-                return;
-            }
+            UpdateSourceBox.Text = source;
 
             UpdateNote.Text = "正在检查更新…";
             try

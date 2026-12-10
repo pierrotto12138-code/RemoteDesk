@@ -1,7 +1,9 @@
 # 更新方案（开发阶段）
 
 > 目标：测试机（另一台电脑）装上 0.4.x 之后，**以后每次更新不用再手工传 165 MB 的安装包**，并且我能一条命令完成发布。
-> 状态：方案稿，待确认后按里程碑实施。
+> 状态：已定托管方案（GitHub Releases），M1 的发布脚本已落地：`Publish-Release.ps1`。
+>
+> **已拍板**：托管 = GitHub Releases；不做老版本兼容（自用工具）；渠道先单走 `dev`。
 
 ---
 
@@ -63,7 +65,7 @@
 
 ## 4. `update.json` v2 协议
 
-**必须向下兼容 v1**：测试机现在装的是 0.4.3，它的 `UpdateService` 只认 `version/installer/sha256/notes` 四个顶层字段。
+因为不做老版本兼容，清单直接上 v2。不过 `version/installer/sha256/notes` 仍保留在顶层——`UpdateService` 本来就读这几个字段，顺手留着不花成本，测试机上那份 0.4.3 也能直接认出更新。
 
 ```json
 {
@@ -105,24 +107,24 @@
 
 ## 5. 服务端：一个静态目录就够
 
-不需要后端服务，放任意静态托管即可（Nginx / 阿里云 OSS / Cloudflare R2 / 甚至共享盘）。
+不需要后端服务，**用 GitHub Releases**：每个版本一个 Release，`update.json` / `files*.json` / 安装包都是 Release 资产，`releases/latest/download/` 天然提供"永远指向最新版"的稳定 URL。
 
 ```text
-/remotedesk/dev/
-├─ update.json
-├─ releases/
-│  ├─ 0.4.3/
-│  │  ├─ RemoteDesk-Setup-0.4.3.exe
-│  │  └─ files.json
-│  └─ 0.4.4/
-│     ├─ RemoteDesk-Setup-0.4.4.exe
-│     ├─ files.json
-│     └─ notes.md
-└─ deltas/
-   └─ 0.4.3-to-0.4.4.zip
+Release v0.4.4 (tag)
+├─ RemoteDesk-Setup-0.4.4.exe
+├─ RemoteDesk-Uninstall-0.4.4.exe
+├─ update.json                    ← 应用默认读取：releases/latest/download/update.json
+├─ files-0.4.4.json               ← 逐文件 SHA256，差分与自愈的依据
+└─ notes-0.4.4.md                 ← 变更日志
 ```
 
-国内访问优先 **阿里云 OSS**（你手上正好有阿里云账号）；GitHub Releases 作为备用镜像。二台机器若在同一内网，`update.json` 直接写共享路径也能用（`UpdateService` 已支持本地文件源）。
+固定的更新源（写进应用默认设置，不用手填）：
+
+```text
+https://github.com/pierrotto12138-code/RemoteDesk/releases/latest/download/update.json
+```
+
+注意：私有仓库的 Release 资产需要鉴权才能下载。要么把仓库设为公开，要么在应用里配置只读 token（多一层麻烦）。
 
 ---
 
