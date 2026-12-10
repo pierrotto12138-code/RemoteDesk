@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <RootNamespace>RemoteDesk.WinUI</RootNamespace>
+    <AssemblyName>RemoteDesk</AssemblyName>
+    <Version>0.4.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>Assets\app-icon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250205002" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.29648.1000-preview" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\artifacts\controller-build\Release\RemoteDeskController.dll"
+             Link="RemoteDeskController.dll" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\hero-night.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Assets\app-icon.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Assets\app-icon.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Assets\personal-emblem.svg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\RemoteDesk.Core\AppPaths.cs" Link="Services\AppPaths.cs" />
+    <Compile Include="..\RemoteDesk.Core\CrossDeskHost.cs" Link="Services\CrossDeskHost.cs" />
+    <Compile Include="..\RemoteDesk.Core\RemoteDeskEngineClient.cs" Link="Services\RemoteDeskEngineClient.cs" />
+    <Compile Include="..\RemoteDesk.Core\NetworkInfo.cs" Link="Services\NetworkInfo.cs" />
+    <Compile Include="..\RemoteDesk.Core\SettingsStore.cs" Link="Services\SettingsStore.cs" />
+    <Compile Include="..\RemoteDesk.Core\Log.cs" Link="Services\Log.cs" />
+  </ItemGroup>
+</Project>
+
+
+
+
+
+
+
+

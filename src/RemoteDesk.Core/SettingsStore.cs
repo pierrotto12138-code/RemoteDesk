@@ -1,0 +1,115 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Security;
+using Microsoft.Win32;
+
+namespace RemoteDesk
+{
+    internal static class SettingsStore
+    {
+        private const string AppSettings = @"Software\RemoteDesk";
+        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunValue = "RemoteDesk";
+
+        public static bool StartMinimized
+        {
+            get { return ReadBool("StartMinimized"); }
+            set { WriteBool("StartMinimized", value); }
+        }
+
+        public static bool LaunchAtStartup
+        {
+            get
+            {
+                try
+                {
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey))
+                        return key != null && key.GetValue(RunValue) != null;
+                }
+                catch (SecurityException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+            }
+            set
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (value)
+                    {
+                        string executable = Process.GetCurrentProcess().MainModule.FileName;
+                        key.SetValue(RunValue, "\"" + executable + "\" --minimized");
+                    }
+                    else
+                    {
+                        key.DeleteValue(RunValue, false);
+                    }
+                }
+            }
+        }
+
+        public static string LogDirectory
+        {
+            get { return AppPaths.LogDirectory; }
+        }
+
+        public static string DataDirectory
+        {
+            get { return AppPaths.DataRoot; }
+        }
+
+        public static string UpdateManifestUrl
+        {
+            get { return ReadString("UpdateManifestUrl") ?? ""; }
+            set { WriteString("UpdateManifestUrl", (value ?? "").Trim()); }
+        }
+        public static string DeviceName
+        {
+            get
+            {
+                string name = ReadString("DeviceName");
+                return string.IsNullOrWhiteSpace(name) ? Environment.MachineName : name;
+            }
+            set
+            {
+                WriteString("DeviceName", (value ?? "").Trim());
+            }
+        }
+
+        private static string ReadString(string name)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(AppSettings))
+                    return key == null ? null : Convert.ToString(key.GetValue(name, ""));
+            }
+            catch (SecurityException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        private static void WriteString(string name, string value)
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(AppSettings))
+                key.SetValue(name, value ?? "", RegistryValueKind.String);
+        }
+
+        private static bool ReadBool(string name)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(AppSettings))
+                    return key != null && Convert.ToInt32(key.GetValue(name, 0)) != 0;
+            }
+            catch (SecurityException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (FormatException) { return false; }
+            catch (InvalidCastException) { return false; }
+        }
+
+        private static void WriteBool(string name, bool value)
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(AppSettings))
+                key.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
+        }
+    }
+}
+

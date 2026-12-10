@@ -1,0 +1,21 @@
+diff --git a/apps/android/app/src/main/java/cn/crossdesk/mobile/RemoteVideoView.java b/apps/android/app/src/main/java/cn/crossdesk/mobile/RemoteVideoView.java
+index 36bb6e7..6c1ecb1 100644
+--- a/apps/android/app/src/main/java/cn/crossdesk/mobile/RemoteVideoView.java
++++ b/apps/android/app/src/main/java/cn/crossdesk/mobile/RemoteVideoView.java
+@@ -454,9 +454,13 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
+         twoFingerY = focusY;
+     }
+     private void moveTwoFingers(float focusX, float focusY, float span) {
+-        // Accumulate small span changes until the pinch threshold is crossed.
+-        if (Math.abs(span - pinchSpan) >= pinchSlop) pinching = true;
+-        if (pinching) {
++        // At fit scale, small span jitter from two fingers moving together must
++        // not be mistaken for a pinch. Otherwise the scroll branch is skipped
++        // for the rest of the gesture and two-finger scrolling appears broken.
++        boolean zoomIntent = pinching || viewport.isZoomed()
++                || Math.abs(span - pinchSpan) >= pinchSlop * 2;
++        if (zoomIntent) {
++            pinching = true;
+             viewport.zoomBy(span / pinchSpan, twoFingerX, twoFingerY);
+             pinchSpan = span;
+         }

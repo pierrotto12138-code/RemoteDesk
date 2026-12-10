@@ -1,0 +1,12 @@
+.tools/
+artifacts/
+bin/
+obj/
+src/**/bin/
+src/**/obj/
+references/*/
+.legacy/
+.vs/
+*.user
+*.log
+installer/obj/
