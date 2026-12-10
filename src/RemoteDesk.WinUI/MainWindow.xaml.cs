@@ -26,6 +26,8 @@ namespace RemoteDesk.WinUI
     {
         private readonly CrossDeskHost _host = new CrossDeskHost();
         private readonly DispatcherQueueTimer _timer;
+        private readonly DispatcherQueueTimer _updateTimer;
+        private bool _updateBusy;
         private readonly WinForms.NotifyIcon _tray;
         private readonly List<QuickLaunchItem> _quickLaunch;
 
@@ -115,6 +117,13 @@ namespace RemoteDesk.WinUI
             _timer.Tick += (_, _) => RefreshState();
             _timer.Start();
             Closed += (_, _) => _timer.Stop();
+
+            _updateTimer = DispatcherQueue.CreateTimer();
+            _updateTimer.Interval = TimeSpan.FromHours(6);
+            _updateTimer.Tick += async (_, _) => await AutoCheckUpdateAsync();
+            _updateTimer.Start();
+            Closed += (_, _) => _updateTimer.Stop();
+            _ = AutoCheckUpdateAsync();
 
             RefreshState();
             PageScroll.ChangeView(null, 0, null, true);
@@ -873,6 +882,8 @@ namespace RemoteDesk.WinUI
             UpdateSourceBox.Text = source;
 
             UpdateNote.Text = "正在检查更新…";
+            if (_updateBusy) return;
+            _updateBusy = true;
             try
             {
                 UpdateCheck check = await UpdateService.CheckAsync(source);
@@ -902,7 +913,7 @@ namespace RemoteDesk.WinUI
                 if (check.Delta != null)
                 {
                     UpdateNote.Text = "正在下载增量更新…";
-                    string archive = await UpdateService.DownloadAsync(check.Delta.Url, check.Delta.Sha256);
+                    string archive = await UpdateService.DownloadAsync(check.Delta.Url, check.Delta.Sha256, BeginProgress());
                     UpdateNote.Text = "正在应用增量更新（会短暂重启本机服务）…";
                     Process.Start(new ProcessStartInfo(UpdateService.MaintenanceExe, "--apply-delta \"" + archive + "\"")
                     {
@@ -913,10 +924,11 @@ namespace RemoteDesk.WinUI
                 else
                 {
                     UpdateNote.Text = "正在下载完整安装包…";
-                    string installer = await UpdateService.DownloadAsync(check.Manifest.Installer, check.Manifest.Sha256);
+                    string installer = await UpdateService.DownloadAsync(check.Manifest.Installer, check.Manifest.Sha256, BeginProgress());
                     UpdateNote.Text = "正在启动安装程序…";
                     Process.Start(new ProcessStartInfo(installer) { UseShellExecute = true });
                 }
+                EndProgress();
                 await Task.Delay(500);
                 ExitApplication();
                 return;
@@ -935,6 +947,73 @@ namespace RemoteDesk.WinUI
             {
                 Log.Exception(error, "检查更新");
                 UpdateNote.Text = "检查更新失败，请检查网络或更新源。";
+            }
+            finally
+            {
+                EndProgress();
+                _updateBusy = false;
+            }
+        }
+
+        /// <summary>下载进度：先不确定态，拿到总长度后切成百分比。</summary>
+        private IProgress<double> BeginProgress()
+        {
+            UpdateProgress.Visibility = Visibility.Visible;
+            UpdateProgress.IsIndeterminate = true;
+            UpdateProgress.Value = 0;
+            return new Progress<double>(value =>
+            {
+                if (value < 0.01) return;
+                UpdateProgress.IsIndeterminate = false;
+                UpdateProgress.Value = Math.Round(value * 100);
+                UpdateNote.Text = "正在下载… " + Math.Round(value * 100) + "%";
+            });
+        }
+
+        private void EndProgress()
+        {
+            UpdateProgress.IsIndeterminate = false;
+            UpdateProgress.Visibility = Visibility.Collapsed;
+            UpdateProgress.Value = 0;
+        }
+
+        /// <summary>启动后 / 每 6 小时静默检查一次；不弹窗，只在设置页留一行提示。</summary>
+        private async Task AutoCheckUpdateAsync()
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30));
+            if (_exiting || _updateBusy) return;
+            string source = string.IsNullOrWhiteSpace(SettingsStore.UpdateManifestUrl)
+                ? UpdateService.DefaultSource
+                : SettingsStore.UpdateManifestUrl;
+            try
+            {
+                UpdateCheck check = await UpdateService.CheckAsync(source);
+                if (_exiting) return;
+                if (check.IsNewer)
+                    UpdateNote.Text = "发现新版本 " + check.Manifest.Version +
+                        (check.Delta != null ? "（增量，约 " + Math.Max(1, check.Delta.Size / 1024 / 1024) + " MB）" : "（完整包）") +
+                        "，点「检查更新」升级。";
+            }
+            catch (Exception)
+            {
+                // 自动检查失败不打扰用户
+            }
+        }
+
+        private async void ExportDiagnostics_Click(object sender, RoutedEventArgs e)
+        {
+            UpdateNote.Text = "正在打包诊断信息…";
+            try
+            {
+                string path = await Task.Run(() => Diagnostics.Export());
+                UpdateNote.Text = "诊断包已保存：" + path;
+                try { Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true }); }
+                catch (Exception) { }
+            }
+            catch (Exception error)
+            {
+                Log.Exception(error, "导出诊断包");
+                UpdateNote.Text = "导出失败：" + error.Message;
             }
         }
 

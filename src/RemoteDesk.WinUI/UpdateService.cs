@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -75,31 +76,67 @@ internal static class UpdateService
         return new UpdateCheck(manifest, newer, delta);
     }
 
-    /// <summary>下载到临时文件并校验 SHA256；校验失败抛 update_checksum_mismatch。</summary>
-    public static async Task<string> DownloadAsync(string url, string sha256, CancellationToken cancellationToken = default)
+    /// <summary>下载到临时文件并校验 SHA256；支持断点续传与进度回调。</summary>
+    public static Task<string> DownloadAsync(string url, string sha256, CancellationToken cancellationToken = default)
+        => DownloadAsync(url, sha256, null, cancellationToken);
+
+    public static async Task<string> DownloadAsync(string url, string sha256, IProgress<double>? progress, CancellationToken cancellationToken = default)
     {
         string extension = url.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? ".zip" : ".exe";
-        string destination = Path.Combine(Path.GetTempPath(), "RemoteDesk-update-" + Guid.NewGuid().ToString("N") + extension);
+        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..16].ToLowerInvariant();
+        string destination = Path.Combine(Path.GetTempPath(), "RemoteDesk-update-" + key + extension);
+        string partial = destination + ".part";
 
         if (File.Exists(url))
         {
             File.Copy(url, destination, true);
-        }
-        else
-        {
-            using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
-            await using (var input = await client.GetStreamAsync(url, cancellationToken))
-            await using (var output = File.Create(destination))
-                await input.CopyToAsync(output, cancellationToken);
+            progress?.Report(1);
+            return Verify(destination, sha256);
         }
 
-        string actual = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(destination, cancellationToken)));
+        long existing = File.Exists(partial) ? new FileInfo(partial).Length : 0;
+        using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (existing > 0) request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(existing, null);
+
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        bool resume = existing > 0 && response.StatusCode == System.Net.HttpStatusCode.PartialContent;
+        if (!resume) existing = 0;
+
+        long total = 0;
+        long? length = response.Content.Headers.ContentLength;
+        if (length.HasValue) total = resume ? existing + length.Value : length.Value;
+
+        response.EnsureSuccessStatusCode();
+        using (var output = new FileStream(partial, resume ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var input = await response.Content.ReadAsStreamAsync(cancellationToken))
+        {
+            byte[] buffer = new byte[81920];
+            long received = existing;
+            int read;
+            while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
+            {
+                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                received += read;
+                if (total > 0) progress?.Report(Math.Min(1d, (double)received / total));
+            }
+        }
+
+        if (File.Exists(destination)) File.Delete(destination);
+        File.Move(partial, destination);
+        progress?.Report(1);
+        return Verify(destination, sha256);
+    }
+
+    private static string Verify(string path, string sha256)
+    {
+        string actual = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
         if (!string.Equals(actual, sha256.Trim(), StringComparison.OrdinalIgnoreCase))
         {
-            File.Delete(destination);
+            try { File.Delete(path); } catch (IOException) { }
             throw new InvalidOperationException("update_checksum_mismatch");
         }
-        return destination;
+        return path;
     }
 
     /// <summary>安装目录里的维护程序（既能卸载，也能应用差量包）。</summary>
