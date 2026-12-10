@@ -4,7 +4,7 @@
 
 - 优先使用 PowerShell/CLI 完成构建、部署和检查。
 - 命令失败先查配置、依赖、网络或权限，再换可行路径；不要重复无效操作。
-- 先读 `README.md`，再按任务读 `docs/ARCHITECTURE.md`、`docs/BUILD.md` 或 `docs/CROSSDESK.md`。
+- 先读 `README.md`，再按任务读 `docs/ARCHITECTURE.md`、`docs/BUILD.md` 或 `docs/UI.md`。
 
 ## 安全
 
