@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -9,9 +10,15 @@ using System.Threading.Tasks;
 
 namespace RemoteDesk.WinUI;
 
-internal sealed record UpdateManifest(string Version, string Installer, string Sha256, string Notes);
+internal sealed record UpdateDelta(string From, string Url, string Sha256, long Size = 0);
 
-internal sealed record UpdateCheck(UpdateManifest Manifest, bool IsNewer);
+internal sealed record UpdateManifest(string Version, string Installer, string Sha256, string Notes, UpdateDelta[]? Deltas = null);
+
+/// <summary>检查结果：有新版时，若存在与当前版本匹配的差量包就优先用它。</summary>
+internal sealed record UpdateCheck(UpdateManifest Manifest, bool IsNewer, UpdateDelta? Delta)
+{
+    public bool HasDelta => Delta != null;
+}
 
 internal static class UpdateService
 {
@@ -20,7 +27,7 @@ internal static class UpdateService
         "https://github.com/pierrotto12138-code/RemoteDesk/releases/latest/download/update.json";
 
     public static string CurrentVersion =>
-        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.3.0";
+        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
 
     public static async Task<UpdateCheck> CheckAsync(string source, CancellationToken cancellationToken = default)
     {
@@ -51,43 +58,73 @@ internal static class UpdateService
             string.IsNullOrWhiteSpace(manifest.Installer) || string.IsNullOrWhiteSpace(manifest.Sha256))
             throw new InvalidOperationException("update_manifest_invalid");
 
-        if (!Path.IsPathRooted(manifest.Installer) &&
-            !Uri.TryCreate(manifest.Installer, UriKind.Absolute, out _))
+        manifest = manifest with
         {
-            string resolved;
-            if (Uri.TryCreate(source, UriKind.Absolute, out Uri? baseUri) &&
-                (baseUri.Scheme == Uri.UriSchemeHttp || baseUri.Scheme == Uri.UriSchemeHttps))
-                resolved = new Uri(baseUri, manifest.Installer).ToString();
-            else
-                resolved = Path.Combine(Path.GetDirectoryName(source) ?? "", manifest.Installer);
-            manifest = manifest with { Installer = resolved };
-        }
+            Installer = Resolve(source, manifest.Installer),
+            Deltas = manifest.Deltas?
+                .Where(d => d != null && !string.IsNullOrWhiteSpace(d.Url))
+                .Select(d => d with { Url = Resolve(source, d.Url) })
+                .ToArray(),
+        };
 
-        return new UpdateCheck(manifest, Compare(manifest.Version, CurrentVersion) > 0);
+        bool newer = Compare(manifest.Version, CurrentVersion) > 0;
+        UpdateDelta? delta = newer
+            ? manifest.Deltas?.FirstOrDefault(d => SameVersion(d.From, CurrentVersion))
+            : null;
+
+        return new UpdateCheck(manifest, newer, delta);
     }
 
-    public static async Task<string> DownloadAsync(UpdateManifest manifest, CancellationToken cancellationToken = default)
+    /// <summary>下载到临时文件并校验 SHA256；校验失败抛 update_checksum_mismatch。</summary>
+    public static async Task<string> DownloadAsync(string url, string sha256, CancellationToken cancellationToken = default)
     {
-        string destination = Path.Combine(Path.GetTempPath(), "RemoteDesk-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
-        if (File.Exists(manifest.Installer))
+        string extension = url.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? ".zip" : ".exe";
+        string destination = Path.Combine(Path.GetTempPath(), "RemoteDesk-update-" + Guid.NewGuid().ToString("N") + extension);
+
+        if (File.Exists(url))
         {
-            File.Copy(manifest.Installer, destination, true);
+            File.Copy(url, destination, true);
         }
         else
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-            await using (var input = await client.GetStreamAsync(manifest.Installer, cancellationToken))
+            using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
+            await using (var input = await client.GetStreamAsync(url, cancellationToken))
             await using (var output = File.Create(destination))
                 await input.CopyToAsync(output, cancellationToken);
         }
 
         string actual = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(destination, cancellationToken)));
-        if (!string.Equals(actual, manifest.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(actual, sha256.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             File.Delete(destination);
             throw new InvalidOperationException("update_checksum_mismatch");
         }
         return destination;
+    }
+
+    /// <summary>安装目录里的维护程序（既能卸载，也能应用差量包）。</summary>
+    public static string MaintenanceExe =>
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "RemoteDesk-Update.exe"));
+
+    private static string Resolve(string source, string target)
+    {
+        if (Path.IsPathRooted(target)) return target;
+        if (Uri.TryCreate(target, UriKind.Absolute, out _)) return target;
+        if (Uri.TryCreate(source, UriKind.Absolute, out Uri? baseUri) &&
+            (baseUri.Scheme == Uri.UriSchemeHttp || baseUri.Scheme == Uri.UriSchemeHttps))
+            return new Uri(baseUri, target).ToString();
+        return Path.Combine(Path.GetDirectoryName(source) ?? "", target);
+    }
+
+    private static bool SameVersion(string left, string right)
+    {
+        static string Normalize(string value)
+        {
+            string trimmed = (value ?? "").Trim().TrimStart('v', 'V');
+            int dash = trimmed.IndexOf('-');
+            return dash >= 0 ? trimmed[..dash] : trimmed;
+        }
+        return string.Equals(Normalize(left), Normalize(right), StringComparison.OrdinalIgnoreCase);
     }
 
     private static int Compare(string left, string right)
@@ -102,5 +139,3 @@ internal static class UpdateService
         return Parse(left).CompareTo(Parse(right));
     }
 }
-
-

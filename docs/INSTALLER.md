@@ -23,6 +23,7 @@
 ├─ Engine\                     引擎服务二进制 + installed-by-remotedesk.txt + logs\engine.log
 ├─ CrossDesk\                  CrossDesk 内核（服务从这里注册）+ 归属标记
 ├─ RemoteDesk-Uninstall.exe    卸载程序
+├─ RemoteDesk-Update.exe       同一份二进制的更新器（应用 --apply-delta）
 └─ installed.json              本次安装清单（卸载的唯一依据）
 ```
 
@@ -122,11 +123,41 @@ RemoteDesk-Uninstall.exe --uninstall --quiet
 # 卸载时注册表已损坏，显式指定位置
 RemoteDesk-Setup-0.4.3.exe --uninstall --quiet --dir "D:\Apps\RemoteDesk"
 
+# 应用一个差量更新包（由应用在下载完成后调用，会自行停/起服务）
+RemoteDesk-Update.exe --apply-delta "%TEMP%\RemoteDesk-update-xxxx.zip"
+
 # 只校验一个路径能不能装（退出码 0/1）
 RemoteDesk-Setup-0.4.3.exe --validate "C:\Program"
 ```
 
 退出码：`0` 成功，`1` 失败（失败原因同时写入日志与图形界面）。
+
+
+## 6.5 增量更新（--apply-delta）
+
+发布时会把"与上一版相比变化的文件"单独打成一个 zip，日常更新只下这个包（实测 0.3 MB，而不是 165 MB）。
+
+包结构：
+
+```text
+delta-0.4.4-to-0.4.5.zip
+├─ delta.json     { from, to, changed{路径:sha256}, removed[], all{路径:sha256} }
+└─ payload\       只包含变化的文件，路径与 app\ 内一致
+```
+
+应用流程：
+
+1. 读安装清单，校验 `delta.from` 是否等于当前版本，不等直接拒绝（提示改用全量包）；
+2. 解包到 `<安装目录>\.delta-<guid>`，逐个校验 `payload` 里的文件 SHA256，任何一个不符就中止；
+3. 停掉 `app` 下的进程与指向本安装的服务；
+4. 把将被覆盖的旧文件备份到 `.rollback-<guid>`，再写入新文件、删除 `removed` 列表里的文件；
+5. 用 `all` 重写 `installed.json`（含逐文件哈希），同步注册表版本号；
+6. 重启服务并校验进入 RUNNING；
+7. 任一步失败 → 从 `.rollback-*` 还原并重启服务，退出码 1；
+8. 成功 → 清理 `.delta-*` 与 `.rollback-*`。
+
+实测（0.4.4 → 0.4.5）：变更 4 个文件、差量包 0.31 MB、应用耗时约 2 秒、服务自动重启。
+防护实测：基线版本不符 → 退出码 1；payload 被篡改 → 退出码 1 且安装保持原样。
 
 ## 7. 自测清单
 

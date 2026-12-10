@@ -35,6 +35,9 @@ namespace RemoteDesk.Setup
 
             if (!string.IsNullOrEmpty(validateTarget)) return RunValidation(validateTarget);
 
+            string deltaPath = ValueOf(args, "--apply-delta");
+            if (!string.IsNullOrEmpty(deltaPath)) return RunApplyDelta(deltaPath);
+
             // 卸载程序被复制到安装目录里运行，先把自己挪到临时目录，才能删掉安装目录中那份
             if (uninstall && TryRelocate(args)) return 0;
 
@@ -92,6 +95,28 @@ namespace RemoteDesk.Setup
                 Console.WriteLine("FAIL " + target);
                 Console.WriteLine("     " + error.Message);
                 return 1;
+            }
+        }
+
+        /// <summary>应用差量包。由应用在下载完更新后调用，静默执行，退出码 0/1。</summary>
+        private static int RunApplyDelta(string archive)
+        {
+            string logPath = Path.Combine(Product.LogDirectory,
+                "update-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".log");
+            using (Log log = new Log(logPath, null))
+            {
+                try
+                {
+                    // 等调用方（应用/安装器）先退出，避免文件占用
+                    System.Threading.Thread.Sleep(1200);
+                    new SetupEngine(log).ApplyDelta(archive);
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    log.Write("更新失败：" + error.Message);
+                    return 1;
+                }
             }
         }
 

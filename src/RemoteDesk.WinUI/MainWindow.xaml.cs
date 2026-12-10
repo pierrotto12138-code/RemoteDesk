@@ -882,12 +882,15 @@ namespace RemoteDesk.WinUI
                     return;
                 }
 
+                string sizeHint = check.Delta != null
+                    ? "（增量更新，约 " + Math.Max(1, check.Delta.Size / 1024 / 1024) + " MB）"
+                    : "（完整安装包）";
                 var dialog = new ContentDialog
                 {
                     Title = "发现新版本 " + check.Manifest.Version,
-                    Content = string.IsNullOrWhiteSpace(check.Manifest.Notes)
+                    Content = (string.IsNullOrWhiteSpace(check.Manifest.Notes)
                         ? "是否下载并安装？"
-                        : check.Manifest.Notes,
+                        : check.Manifest.Notes) + "\n\n" + sizeHint,
                     PrimaryButtonText = "下载并安装",
                     CloseButtonText = "取消",
                     DefaultButton = ContentDialogButton.Primary,
@@ -896,10 +899,24 @@ namespace RemoteDesk.WinUI
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary)
                     return;
 
-                UpdateNote.Text = "正在下载安装包…";
-                string installer = await UpdateService.DownloadAsync(check.Manifest);
-                UpdateNote.Text = "正在启动安装程序…";
-                Process.Start(new ProcessStartInfo(installer) { UseShellExecute = true });
+                if (check.Delta != null)
+                {
+                    UpdateNote.Text = "正在下载增量更新…";
+                    string archive = await UpdateService.DownloadAsync(check.Delta.Url, check.Delta.Sha256);
+                    UpdateNote.Text = "正在应用增量更新（会短暂重启本机服务）…";
+                    Process.Start(new ProcessStartInfo(UpdateService.MaintenanceExe, "--apply-delta \"" + archive + "\"")
+                    {
+                        UseShellExecute = true,
+                        Verb = "runas"
+                    });
+                }
+                else
+                {
+                    UpdateNote.Text = "正在下载完整安装包…";
+                    string installer = await UpdateService.DownloadAsync(check.Manifest.Installer, check.Manifest.Sha256);
+                    UpdateNote.Text = "正在启动安装程序…";
+                    Process.Start(new ProcessStartInfo(installer) { UseShellExecute = true });
+                }
                 await Task.Delay(500);
                 ExitApplication();
                 return;

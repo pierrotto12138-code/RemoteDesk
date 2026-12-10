@@ -17,10 +17,11 @@ namespace RemoteDesk.Setup
         internal const string RootFolderName = "RemoteDesk";
         internal const string ManifestFileName = "installed.json";
         internal const string UninstallerFileName = "RemoteDesk-Uninstall.exe";
+        internal const string UpdaterFileName = "RemoteDesk-Update.exe";
         internal const string MarkerFileName = "installed-by-remotedesk.txt";
         internal const string MarkerText = "RemoteDesk";
         internal const string IconFileName = "app-icon.ico";
-        internal const int ManifestSchema = 1;
+        internal const int ManifestSchema = 2;
 
         /// <summary>数据目录：日志与运行期数据，卸载时保留。</summary>
         internal static string DataRoot
@@ -212,10 +213,13 @@ namespace RemoteDesk.Setup
         [DataMember(Name = "files", Order = 5)]
         public string[] Files { get; set; }
 
-        [DataMember(Name = "services", Order = 6)]
+        [DataMember(Name = "fileHashes", Order = 6)]
+        public Dictionary<string, string> FileHashes { get; set; }
+
+        [DataMember(Name = "services", Order = 7)]
         public InstalledService[] Services { get; set; }
 
-        [DataMember(Name = "installedAt", Order = 7)]
+        [DataMember(Name = "installedAt", Order = 8)]
         public string InstalledAt { get; set; }
 
         internal static InstalledManifest Load(string path)
@@ -225,10 +229,11 @@ namespace RemoteDesk.Setup
             {
                 using (FileStream stream = File.OpenRead(path))
                 {
-                    DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(InstalledManifest));
+                    DataContractJsonSerializerSettings settings = new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
+                    DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(InstalledManifest), settings);
                     InstalledManifest manifest = serializer.ReadObject(stream) as InstalledManifest;
                     if (manifest == null) throw new IOException("安装清单为空。");
-                    if (manifest.Schema != Product.ManifestSchema)
+                    if (manifest.Schema < 1 || manifest.Schema > Product.ManifestSchema)
                         throw new IOException("安装清单版本不受支持（schema=" + manifest.Schema.ToString(CultureInfo.InvariantCulture) + "）。");
                     return manifest;
                 }
@@ -248,6 +253,67 @@ namespace RemoteDesk.Setup
                 DataContractJsonSerializerSettings settings = new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
                 DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(InstalledManifest), settings);
                 serializer.WriteObject(stream, this);
+            }
+        }
+    }
+
+    /// <summary>差量更新包里的 delta.json：从哪个版本到哪个版本、改了哪些文件、删了哪些文件。</summary>
+    [DataContract]
+    internal sealed class DeltaManifest
+    {
+        [DataMember(Name = "from", Order = 0)]
+        public string From { get; set; }
+
+        [DataMember(Name = "to", Order = 1)]
+        public string To { get; set; }
+
+        /// <summary>需要写入的文件：相对路径 → 新文件 SHA256。</summary>
+        [DataMember(Name = "changed", Order = 2)]
+        public Dictionary<string, string> Changed { get; set; }
+
+        [DataMember(Name = "removed", Order = 3)]
+        public string[] Removed { get; set; }
+
+        /// <summary>更新后的完整文件清单，用来重写 installed.json。</summary>
+        [DataMember(Name = "all", Order = 4)]
+        public Dictionary<string, string> All { get; set; }
+
+        internal static DeltaManifest Load(string path)
+        {
+            if (!File.Exists(path)) throw new IOException("更新包里缺少 delta.json。");
+            try
+            {
+                using (FileStream stream = File.OpenRead(path))
+                {
+                    DataContractJsonSerializerSettings settings =
+                        new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
+                    DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(DeltaManifest), settings);
+                    DeltaManifest delta = serializer.ReadObject(stream) as DeltaManifest;
+                    if (delta == null || string.IsNullOrEmpty(delta.To) || delta.All == null)
+                        throw new IOException("delta.json 内容无效。");
+                    if (delta.Changed == null) delta.Changed = new Dictionary<string, string>();
+                    if (delta.Removed == null) delta.Removed = new string[0];
+                    return delta;
+                }
+            }
+            catch (SerializationException error)
+            {
+                throw new IOException("delta.json 已损坏：" + error.Message, error);
+            }
+        }
+    }
+
+    internal static class Hashing
+    {
+        internal static string File(string path)
+        {
+            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+            using (FileStream stream = System.IO.File.OpenRead(path))
+            {
+                byte[] hash = sha.ComputeHash(stream);
+                StringBuilder builder = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) builder.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                return builder.ToString();
             }
         }
     }

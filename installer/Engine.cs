@@ -18,6 +18,7 @@ namespace RemoteDesk.Setup
         internal static string CrossDesk(string root) { return Path.Combine(root, "CrossDesk"); }
         internal static string Manifest(string root) { return Path.Combine(root, Product.ManifestFileName); }
         internal static string Uninstaller(string root) { return Path.Combine(root, Product.UninstallerFileName); }
+        internal static string Updater(string root) { return Path.Combine(root, Product.UpdaterFileName); }
     }
 
     internal sealed class SetupEngine
@@ -87,7 +88,7 @@ namespace RemoteDesk.Setup
                 StopServiceIfOurs(CrossDeskService, Path.Combine(Paths2.CrossDesk(root), "crossdesk_service.exe"), installServices);
 
                 log.Write("部署主程序…");
-                string[] files = DeployApp(stagedApp, root);
+                Dictionary<string, string> fileHashes = DeployApp(stagedApp, root);
 
                 log.Write("安装 VC++ 运行库（如随包分发）…");
                 EnsureVcRuntime(stage);
@@ -108,7 +109,7 @@ namespace RemoteDesk.Setup
                 InstallUninstaller(root);
                 WriteShortcuts(root, appDir);
                 WriteRegistry(root, appDir);
-                WriteManifest(root, appDir, files, owned);
+                WriteManifest(root, appDir, fileHashes, owned);
 
                 Prune(root);
                 log.Write("安装完成：" + root);
@@ -205,15 +206,17 @@ namespace RemoteDesk.Setup
             Tools.Run(redist, "/install /quiet /norestart", 600, log);
         }
 
-        private string[] DeployApp(string stagedApp, string root)
+        private Dictionary<string, string> DeployApp(string stagedApp, string root)
         {
             string appDir = Paths2.App(root);
             string fresh = Path.Combine(root, ".app-" + Guid.NewGuid().ToString("N"));
             CopyTree(stagedApp, fresh);
-            string[] files = Directory.GetFiles(fresh, "*", SearchOption.AllDirectories)
-                .Select(f => PathGuard.RelativePath(fresh, f))
-                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            Dictionary<string, string> hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in Directory.GetFiles(fresh, "*", SearchOption.AllDirectories))
+            {
+                string relative = PathGuard.RelativePath(fresh, file);
+                hashes[relative] = Hashing.File(file);
+            }
 
             if (Directory.Exists(appDir))
             {
@@ -228,7 +231,7 @@ namespace RemoteDesk.Setup
             }
             Directory.Move(fresh, appDir);
             undo.Add(delegate { TryDeleteDirectory(appDir); });
-            return files;
+            return hashes;
         }
 
         private InstalledService EnsureEngineService(string root, string stagedApp)
@@ -322,14 +325,20 @@ namespace RemoteDesk.Setup
 
         private void InstallUninstaller(string root)
         {
-            string target = Paths2.Uninstaller(root);
+            byte[] bytes;
             using (Stream resource = OpenResource("uninstaller.exe"))
             {
-                if (resource == null) { log.Write("警告：安装包未包含卸载程序，控制面板中的卸载入口将不可用。"); return; }
-                using (FileStream output = File.Create(target))
-                    resource.CopyTo(output);
+                if (resource == null) { log.Write("警告：安装包未包含维护程序，卸载与增量更新功能不可用。"); return; }
+                using (MemoryStream buffer = new MemoryStream())
+                {
+                    resource.CopyTo(buffer);
+                    bytes = buffer.ToArray();
+                }
             }
-            log.Write("卸载程序已就位。");
+            File.WriteAllBytes(Paths2.Uninstaller(root), bytes);
+            File.WriteAllBytes(Paths2.Updater(root), bytes);
+            undo.Add(delegate { TryDeleteFile(Paths2.Uninstaller(root)); TryDeleteFile(Paths2.Updater(root)); });
+            log.Write("卸载/更新程序已就位。");
         }
 
         private void WriteShortcuts(string root, string appDir)
@@ -399,8 +408,9 @@ namespace RemoteDesk.Setup
             catch (Exception) { }
         }
 
-        private void WriteManifest(string root, string appDir, string[] files, List<InstalledService> services)
+        private void WriteManifest(string root, string appDir, Dictionary<string, string> hashes, List<InstalledService> services)
         {
+            string[] files = hashes.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToArray();
             InstalledManifest manifest = new InstalledManifest
             {
                 Schema = Product.ManifestSchema,
@@ -409,6 +419,7 @@ namespace RemoteDesk.Setup
                 Root = root,
                 AppDir = appDir,
                 Files = files,
+                FileHashes = hashes,
                 Services = services.ToArray(),
                 InstalledAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture),
             };
@@ -556,6 +567,7 @@ namespace RemoteDesk.Setup
             RemoveOwnedDirectory(Paths2.CrossDesk(root), "crossdesk_service.exe");
 
             TryDeleteFile(Paths2.Uninstaller(root));
+            TryDeleteFile(Paths2.Updater(root));
             TryDeleteFile(Paths2.Manifest(root));
             TryDeleteDirectory(Path.Combine(root, "data"));
             // 旧版引擎把日志写在 ProgramData，顺手清掉
@@ -677,6 +689,150 @@ namespace RemoteDesk.Setup
                         TryDeleteDirectory(stale);
                 }
                 catch (Exception) { }
+            }
+        }
+
+        // ───────────────────────────── 增量更新 ─────────────────────────────
+
+        /// <summary>应用差量包：只替换变化的文件，失败则整体回滚。</summary>
+        internal void ApplyDelta(string archivePath)
+        {
+            EnsureElevated();
+            if (!File.Exists(archivePath)) throw new IOException("找不到更新包：" + archivePath);
+
+            string root = ResolveInstalledRoot();
+            PathGuard.Validate(root);
+            InstalledManifest manifest = InstalledManifest.Load(Paths2.Manifest(root));
+            if (manifest == null) throw new IOException("缺少安装清单，无法增量更新，请改用完整安装包。");
+
+            string appDir = PathGuard.Normalize(manifest.AppDir);
+            string work = Path.Combine(root, ".delta-" + Guid.NewGuid().ToString("N"));
+            string rollback = Path.Combine(root, ".rollback-" + Guid.NewGuid().ToString("N"));
+            DeltaManifest delta = null;
+            bool applied = false;
+
+            log.Write("增量更新开始：当前 " + (manifest.Version ?? "?") + "，目录 " + root);
+            try
+            {
+                Directory.CreateDirectory(work);
+                ZipFile.ExtractToDirectory(archivePath, work);
+                delta = DeltaManifest.Load(Path.Combine(work, "delta.json"));
+                if (!string.IsNullOrEmpty(manifest.Version) && !string.Equals(manifest.Version, delta.From, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("更新包针对 " + delta.From + "，当前安装是 " + manifest.Version + "，请改用完整安装包。");
+
+                log.Write("目标版本 " + delta.To + "：变更 " + delta.Changed.Count + " 个文件，删除 " + delta.Removed.Length + " 个");
+                string payloadRoot = Path.Combine(work, "payload");
+                foreach (KeyValuePair<string, string> pair in delta.Changed)
+                {
+                    string source = PathGuard.CombineInside(payloadRoot, pair.Key);
+                    if (!File.Exists(source)) throw new IOException("更新包缺少文件：" + pair.Key);
+                    if (!string.Equals(Hashing.File(source), pair.Value, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("更新包文件校验失败：" + pair.Key);
+                }
+
+                StopProcessesUnder(appDir);
+                List<InstalledService> services = manifest.Services == null
+                    ? new List<InstalledService>()
+                    : manifest.Services.Where(s => s != null).ToList();
+                foreach (InstalledService service in services)
+                {
+                    if (ServiceControl.Exists(service.Name) && ServiceControl.PointsTo(service.Name, service.Image))
+                        ServiceControl.Stop(service.Name, log);
+                }
+
+                Directory.CreateDirectory(rollback);
+                foreach (KeyValuePair<string, string> pair in delta.Changed)
+                {
+                    string target = PathGuard.CombineInside(appDir, pair.Key);
+                    if (File.Exists(target))
+                    {
+                        string backup = PathGuard.CombineInside(rollback, pair.Key);
+                        string backupDir = Path.GetDirectoryName(backup);
+                        if (!string.IsNullOrEmpty(backupDir)) Directory.CreateDirectory(backupDir);
+                        File.Copy(target, backup, true);
+                    }
+                    string folder = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
+                    File.Copy(PathGuard.CombineInside(payloadRoot, pair.Key), target, true);
+                }
+                foreach (string relative in delta.Removed) TryDeleteFile(PathGuard.CombineInside(appDir, relative));
+
+                manifest.Schema = Product.ManifestSchema;
+                manifest.Version = delta.To;
+                manifest.FileHashes = delta.All;
+                manifest.Files = delta.All.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToArray();
+                manifest.InstalledAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
+                string manifestPath = Paths2.Manifest(root);
+                string temporary = manifestPath + ".tmp";
+                manifest.Save(temporary);
+                if (File.Exists(manifestPath)) File.Delete(manifestPath);
+                File.Move(temporary, manifestPath);
+
+                WriteVersionRegistry(delta.To);
+
+                foreach (InstalledService service in services)
+                {
+                    if (!ServiceControl.Exists(service.Name)) continue;
+                    if (!ServiceControl.PointsTo(service.Name, service.Image)) continue;
+                    Tools.Run(Tools.ScExe, "start \"" + service.Name + "\"", 90, log);
+                    ServiceControl.WaitRunning(service.Name, 30);
+                }
+
+                applied = true;
+                log.Write("增量更新完成，当前版本 " + delta.To + "。");
+            }
+            catch (Exception)
+            {
+                if (!applied) RestoreRollback(appDir, rollback, delta);
+                throw;
+            }
+            finally
+            {
+                TryDeleteDirectory(work);
+                if (applied) TryDeleteDirectory(rollback);
+                else if (Directory.Exists(rollback)) log.Write("回滚副本保留在 " + rollback);
+            }
+        }
+
+        private void RestoreRollback(string appDir, string rollback, DeltaManifest delta)
+        {
+            if (!Directory.Exists(rollback)) { log.Write("没有可回滚的内容。"); return; }
+            log.Write("开始回滚…");
+            foreach (string file in Directory.GetFiles(rollback, "*", SearchOption.AllDirectories))
+            {
+                string relative = PathGuard.RelativePath(rollback, file);
+                string target = PathGuard.CombineInside(appDir, relative);
+                string folder = Path.GetDirectoryName(target);
+                if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
+                File.Copy(file, target, true);
+            }
+            if (delta != null)
+            {
+                foreach (string relative in delta.Changed.Keys)
+                {
+                    string target = PathGuard.CombineInside(appDir, relative);
+                    string backup = PathGuard.CombineInside(rollback, relative);
+                    if (!File.Exists(backup) && File.Exists(target)) TryDeleteFile(target);
+                }
+            }
+            log.Write("回滚完成。");
+        }
+
+        private void WriteVersionRegistry(string version)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.CreateSubKey(@"Software\RemoteDesk"))
+                    key.SetValue("Version", version);
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteDesk", true))
+                {
+                    if (key != null) key.SetValue("DisplayVersion", version);
+                }
+            }
+            catch (Exception error)
+            {
+                log.Write("更新注册表版本号失败（忽略）：" + error.Message);
             }
         }
 
